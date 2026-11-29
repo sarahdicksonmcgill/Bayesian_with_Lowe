@@ -13,51 +13,17 @@ setwd("C:/Users/sarah/OneDrive - McGill University/Bayesian With Lowe/Data")
   #For Sammy
 #Sammy put your file path to One Drive here
 
-peru_2000 <- readRDS("Peru/PE2000DHS_clean.rds")
-peru_2007 <- readRDS("Peru/PE2007DHS_clean.rds")
-peru_2009 <- readRDS("Peru/PE2009DHS_clean.rds")
-#peru_2010 <- readRDS("Peru/PE2010DHS_clean.rds")
-peru_2011 <- readRDS("Peru/PE2011DHS_clean.rds")
-peru_2012 <- readRDS("Peru/PE2012DHS_clean.rds")
-
-
 moz_2003 <- readRDS("Mozambique/MZ2003DHS_clean.rds")
 moz_2005 <- readRDS("Mozambique/MZ2009AIS_clean.rds")
 moz_2010 <- readRDS("Mozambique/MZ2011DHS_clean.rds")
 moz_2015 <- readRDS("Mozambique/MZ2015AIS_clean.rds")
 
-keep_vars <- c("surveyID", "age", "sex", "residenceType", "education",
-               "sex", "wealth", "careForFamilyHIVAIDS_binary", 
+keep_vars <- c("surveyID", "ageCat5Y", "sex", "residenceType", "education",
+               "sex", "wealth", "heardHIVAIDS", "region", "careForFamilyHIVAIDS_binary", 
                "teacherHIVAIDS_any_binary", "vendorHIVAIDS_binary",
                "keepSecretFamilyHIVAIDS_binary", "surveyWgt_ind")
 
 vars <- c("family_care", "teacher", "vendor", "family_secret")
-
-
-# Clean and collate data for each country ---------------------------------
-
-
-# Peru --------------------------------------------------------------------
-
-peru_list <- mget(ls(pattern = "^peru_\\d{4}$"))
-
-peru <- peru_list %>%
-  map(~ .x %>%
-        filter(heardHIVAIDS == "yes") %>%
-        select(any_of(keep_vars))) %>%
-  bind_rows(.id = "dataset") %>% 
-  mutate(country = "Peru",
-         year = stringr::word(dataset, -1, sep = "_"),
-         family_care = careForFamilyHIVAIDS_binary,
-         teacher = teacherHIVAIDS_any_binary,
-         work = workHIVAIDS_binary,
-         any = ifelse(family_care == 1 | work == 1 | teacher == 1, 1, 0),
-         all = ifelse(family_care == 1 & work == 1 & teacher == 1, 1, 0)) %>% 
-  dplyr::select(country, year, age, sex, residenceType, education,
-                family_care, teacher, work, any, all, surveyWgt_ind)
-
-saveRDS(peru, file = "peru.rds")
-
 
 # Mozambique ----------------------------------------------------------------
 
@@ -76,8 +42,8 @@ mozambique <- moz_list %>%
          vendor = vendorHIVAIDS_binary,
          any = ifelse(family_care == 1 | vendor == 1 | teacher == 1 | family_secret == 1, 1, 0),
          all = ifelse(family_care == 1 & vendor == 1 & teacher == 1 & family_secret == 1, 1, 0)) %>% 
-  dplyr::select(country, year, age, sex, residenceType, education,
-                family_care, family_secret, teacher, vendor, any, all, surveyWgt_ind)
+  dplyr::select(country, year, ageCat5Y, sex, residenceType, education, wealth,
+                heardHIVAIDS, region, family_care, family_secret, teacher, vendor, any, all, surveyWgt_ind)
 
 saveRDS(mozambique, file = "mozambique.rds")
 
@@ -102,7 +68,8 @@ prev <- mozambique %>%
          se    = sqrt(prev * (1 - prev) / n),
          lower = pmax(0, prev - 1.96 * se),
          upper = pmin(1, prev + 1.96 * se),
-         across(c(prev, lower, upper), ~ round(.x * 100, 1)))
+         across(c(prev, lower, upper), ~ round(.x * 100, 1))) %>% 
+  filter(year == 2003)
 
 prev %>% 
   filter(question %in% vars) %>% 
