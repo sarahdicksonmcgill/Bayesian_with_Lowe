@@ -10,38 +10,32 @@ library(ggplot2)
 library(posterior)
 library(pbivnorm)
 library(mvtnorm)
+library(psych)
 
 # Reading in the data -----------------------------------------------------
 
 setwd("C:/Users/sarah/OneDrive - McGill University/Bayesian With Lowe/Data")
 
-full_peru <- readRDS("peru.rds") %>% 
-  filter(year == 2000)
+mozambique <- readRDS("mozambique.rds") %>% 
+  filter(year == 2003) %>% 
+  drop_na(family_care, teacher, vendor, family_secret) ##Case complete for now
 
-peru <- readRDS("peru.rds") %>% 
-  filter(year == 2000) %>% 
-  drop_na(family_care, teacher, work)
-
-peru <- peru[1:3000, ]
-
-N <- nrow(peru)
+moz <- mozambique[1:1000, ]
 
 # Reshaping the data ------------------------------------------------------
 
-X <- model.matrix(~ 1, peru)
-Y <- model.matrix(~ work + teacher + family_care, peru)[,-1]
+Y <- model.matrix(~ vendor + teacher + family_care + family_secret, moz)[,-1]
 
-N <- nrow(peru)
-K <- ncol(X)
-D <- 3
+N <- nrow(moz)
+D <- ncol(Y)
 
 stan_data <- list(
   N = N,
-  K = K,
   D = D,
-  X = X,
   Y = Y
 )
+
+# Running the model -------------------------------------------------------
 
 stan_code <- "
 functions {
@@ -51,17 +45,15 @@ functions {
       s += sum(a[i]);
     return s;
   }
-}
+  }
 
-data {
+  data {
   int<lower=1> N;                          // observations
-  int<lower=1> K;                          // 1, for intercept only model
   int<lower=1> D;                          // number of dimensions of Y
-  array[N] vector[K] X;                    // matrix of intercepts
-  array[N, D] int<lower=0, upper=1> Y;;    // matrix of outcomes, constrained to 0 or 1
-}
+  array[N, D] int<lower=0, upper=1> Y;    // matrix of outcomes, constrained to 0 or 1
+  }
 
-transformed data {
+  transformed data {
   int<lower=0> N_pos;
   array[sum2d(Y)] int<lower=1, upper=N> n_pos;
   array[size(n_pos)] int<lower=1, upper=D> d_pos;
@@ -88,45 +80,46 @@ transformed data {
       }
     }
   }
-}
+  }
 
-parameters {
-  matrix[D, K] beta;                      // one B_0 for each outcome
-  cholesky_factor_corr[D] L_Omega;        // Fancy name for R matrix
+  parameters {
+  real mu;                                // overall prevelance
+  vector[D] phi;                          // question specific effect on prev.
+  real<lower=0> sigma_phi;                // SD of question effects
+  cholesky_factor_corr[D] L_R;              // Fancy name for R matrix
   vector<lower=0>[N_pos] z_pos;
   vector<upper=0>[N_neg] z_neg;
-}
+  }
 
-transformed parameters {
+  transformed parameters {
   array[N] vector[D] z;                         // Value of z divided into positive (y=1) and negative (y=0)
   for (n in 1:N_pos)
     z[n_pos[n], d_pos[n]] = z_pos[n];
   for (n in 1:N_neg)
     z[n_neg[n], d_neg[n]] = z_neg[n];
-}
+  }
 
-model {
+  model {
 
-  L_Omega ~ lkj_corr_cholesky(2);         // LKJ prior on correlation
-  to_vector(beta) ~ normal(0, 5);         // Independent normals on B_0s
+  L_R ~ lkj_corr_cholesky(2);             // LKJ prior on correlation
+  mu ~ normal(0, 1);                      // Prior for overally prev
+  phi ~ multi_normal(rep_vector(0, D), square(sigma_phi) * identity_matrix(D));             // question effects are 0 on avg
+  sigma_phi ~ cauchy(0, 1);               // half cauchy prior
 
   {
-    array[N] vector[D] beta_x;
-    for (n in 1:N)
-      beta_x[n] = beta * X[n];
-    z ~ multi_normal_cholesky(beta_x, L_Omega);
+    
+    vector[D] eta = rep_vector(mu, D) + phi;        // find question specific effects
+    z ~ multi_normal_cholesky(eta, L_R);
   }
-}
+  }
 
-generated quantities {
+  generated quantities {
 
-  corr_matrix[D] Omega;                                  
-  Omega = multiply_lower_tri_self_transpose(L_Omega);
-  matrix[D, K] prob_beta = Phi(beta);    // Probabilities from the beta coeffs
+  corr_matrix[D] R = multiply_lower_tri_self_transpose(L_R);
+  vector[D] prob_item = Phi(mu + phi);                     // convert probit to a probability
+  }
 
-}
-
-"
+  "
 
 writeLines(stan_code, "mvn_model.stan")
 
@@ -134,16 +127,19 @@ mod_lm <- cmdstan_model("mvn_model.stan")
 
 fit <- mod_lm$sample(
   data = stan_data,
+#  init = rep(list(list(L_Omega = diag(D))), 4),
   chains = 4,
   parallel_chains = 4,
   iter_warmup = 1000,
-  iter_sampling = 1000,
+  iter_sampling = 2000,
   seed = 20011994)
 
-fit$summary(c("beta", "Omega[2,1]", "Omega[3,1]", "Omega[3,2]"))
+vars <- c("prob_item", "R")
 
-mcmc_hist(fit$draws(variables = c("beta", "Omega[2,1]", "Omega[3,1]", "Omega[3,2]")))
-mcmc_trace(fit$draws(variables = c("beta", "Omega[2,1]", "Omega[3,1]", "Omega[3,2]")))
+fit$summary(vars)
+
+mcmc_hist(fit$draws(variables = vars))
+mcmc_trace(fit$draws(variables = vars))
 
 post <- fit$draws(variables = c("Omega[2,1]", "Omega[3,1]", "Omega[3,2]"))
 
@@ -159,11 +155,12 @@ prob_draws <- pnorm(beta_draws) %>%
 
 # Graphs ------------------------------------------------------------------
 
-### Item order ###
-data_order    <- c("Work", "Teacher", "Family care")    # column 1, 2, 3 of Y (the order the model saw)
-display_order <- c("Family care", "Teacher", "Work")    # order to show in plots
+### Item order ### vendor + teacher + family_care + family_secret
+data_order    <- c("Vendor", "Teacher", "Family care", "Family secret")    # column 1, 2, 3 of Y (the order the model saw)
+display_order <- data_order    # order to show in plots
 
-item_colours <- c("Family care" = "#0072B2", "Teacher" = "#D55E00", "Work" = "#009E73")
+item_colours <- c("Family care" = "#0072B2", "Teacher" = "#D55E00",
+                  "Vendor" = "#009E73", "Family secret" = "#8A3333")
 
 ### Plot function ###
 plot_posterior <- function(m, x_lab, title, scale = 1, sort = FALSE, colour_by_item = FALSE,
@@ -210,33 +207,53 @@ plot_posterior <- function(m, x_lab, title, scale = 1, sort = FALSE, colour_by_i
 
 # 1. Prevalence of each stigmatising response: Phi(beta_j)
 #    beta[j] belongs to data_order[j]; label first, then reorder by name
-prev <- unclass(pnorm(as_draws_matrix(fit$draws("beta"))))[, 1:3, drop = FALSE]
+prev <- unclass(pnorm(as_draws_matrix(fit$draws("beta"))))[, 1:4, drop = FALSE]
 colnames(prev) <- data_order
 prev <- prev[, display_order]
 
 # 2. Latent correlations between items
-#    Omega[j,k] is the correlation between data_order[j] and data_order[k]
+
+#Observed correlations
+tetra_corr <- psych::tetrachoric(moz %>% select(all_of(c("vendor", "family_care",
+                                                         "family_secret", "teacher"))))$rho
+
+observed_corrs <- data.frame(
+  parameter = colnames(corr),
+  value     = tetra_corr[pairs],
+  quantity = factor(colnames(corr), levels = colnames(corr))
+)
+
+pairs <- which(lower.tri(diag(D)), arr.ind = TRUE)
+omega_vars <- sprintf("Omega[%d,%d]", pairs[, 1], pairs[, 2])
+
 if ("Omega" %in% fit$metadata()$stan_variables) {
-  om <- unclass(as_draws_matrix(fit$draws(c("Omega[2,1]", "Omega[3,1]", "Omega[3,2]"))))
+  corr <- unclass(as_draws_matrix(fit$draws(omega_vars)))
 } else {
-  L  <- unclass(as_draws_matrix(fit$draws("L_Omega")))
-  om <- cbind(L[, "L_Omega[2,1]"],
-              L[, "L_Omega[3,1]"],
-              L[, "L_Omega[3,1]"] * L[, "L_Omega[2,1]"] + L[, "L_Omega[3,2]"] * L[, "L_Omega[2,2]"])
+  # rebuild Omega = L %*% t(L) for each draw: Omega[i,j] = sum_k L[i,k] * L[j,k]
+  L   <- unclass(as_draws_matrix(fit$draws("L_Omega")))
+  Lij <- function(i, j) L[, sprintf("L_Omega[%d,%d]", i, j)]
+  corr  <- vapply(seq_len(nrow(pairs)), function(p) {
+    i <- pairs[p, 1]; j <- pairs[p, 2]
+    Reduce(`+`, lapply(seq_len(j), function(k) Lij(i, k) * Lij(j, k)))
+  }, numeric(nrow(L)))
 }
-corr <- om[, 1:3, drop = FALSE]
-colnames(corr) <- c("Teacher & Work",            # Omega[2,1]: Teacher (2) & Work (1)
-                    "Family care & Work",        # Omega[3,1]: Family care (3) & Work (1)
-                    "Family care & Teacher")     # Omega[3,2]: Family care (3) & Teacher (2)
-corr <- corr[, c("Family care & Teacher", "Family care & Work", "Teacher & Work")]
+
+colnames(corr) <- paste(data_order[pairs[, 1]], "&", data_order[pairs[, 2]])
 
 ### Plots (panels follow the column order) ###
 plot_posterior(prev, x_lab = "Prevalence of stigmatising response (%)",
                title = "Prevalence of each stigma item", scale = 100,
                colour_by_item = TRUE)
 
+observed_corrs$y <- mapply(function(draws, x) {
+  d <- density(draws)                                  # same default bandwidth as geom_density
+  approx(d$x, d$y / max(d$y), xout = x, yleft = 0, yright = 0)$y
+}, as.data.frame(corr), observed_corrs$value)
+
 plot_posterior(corr, x_lab = "Latent correlation",
-               title = "Correlation between stigma items")
+               title = "Correlation between stigma items") +
+  geom_point(data = observed_corrs, aes(x = value, y = y),
+             inherit.aes = FALSE, shape = 4, size = 3, stroke = 1.2, colour = "red")
 
 
 # Combined probabilities --------------------------------------------------
@@ -300,29 +317,4 @@ plot_posterior(cond, x_lab = "Probability of stigmatising response (%)",
 
 
 # Fixing our data ----------------------------------------------------------
-
-stigma_vars <- c("family_care", "teacher", "work")
-
-
-full_peru %>%
-  filter(year == 2000) %>%
-  dplyr::select(family_care, teacher, work) %>% 
-  summarise(across(everything(), ~ round(100 * mean(is.na(.x)), 1)))
-
-wrong_impute <- full_peru %>% 
-  dplyr::select(family_care, teacher, work) %>% 
-  mutate(any_one = if_any(everything(), ~ .x %in% 1),          # TRUE if any item in the row is 1
-         all_na  = if_all(everything(), is.na)) %>%            # TRUE if the row has no answers at all
-  mutate(across(everything(),
-                ~ case_when(!is.na(.x) ~ .x,                   # keep observed values
-                            all_na     ~ NA_integer_,          # nothing to go on: leave missing
-                            any_one    ~ 1L,
-                            TRUE       ~ 0L))) %>%
-  select(-any_one, -all_na)
-
-wrong_impute %>% 
-  summarize(prevelance_fam = round(sum(family_care)/nrow(wrong_impute),2),
-            prevelance_work = round(sum(work)/nrow(wrong_impute),2),
-            prevelance_teach = round(sum(teacher)/nrow(wrong_impute),2))
-
 
