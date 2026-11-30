@@ -5,6 +5,7 @@ library(nimble)
 library(tidyverse)
 library(psych)
 library(MCMCvis)
+library(coda)
 
 # Read in data ------------------------------------------------------------
 
@@ -134,6 +135,11 @@ draws <- as.matrix(samples)   # stack all chains: draws x parameters
 write_rds(draws, "full_model_posterior_draws.rds")
 
 # Model diagnostics -------------------------------------------------------
+n_chains <- 2                                         # chains you ran
+n_iter   <- nrow(draws) / n_chains                    # draws per chain
+
+samples <- as.mcmc.list(lapply(seq_len(n_chains), function(k)
+  mcmc(draws[((k - 1) * n_iter + 1):(k * n_iter), , drop = FALSE])))
 
 MCMCtrace(samples, params = "mu")
 
