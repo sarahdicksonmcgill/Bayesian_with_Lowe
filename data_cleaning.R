@@ -37,7 +37,7 @@ mozambique <- moz_list %>%
   mutate(country = "Mozambique",
          year = stringr::word(dataset, -1, sep = "_"),
          family_care = careForFamilyHIVAIDS_binary,
-         family_secret = 1 - keepSecretFamilyHIVAIDS_binary,
+         family_secret = keepSecretFamilyHIVAIDS_binary,
          teacher = teacherHIVAIDS_any_binary,
          vendor = vendorHIVAIDS_binary,
          any = ifelse(family_care == 1 | vendor == 1 | teacher == 1 | family_secret == 1, 1, 0),
@@ -68,8 +68,7 @@ prev <- mozambique %>%
          se    = sqrt(prev * (1 - prev) / n),
          lower = pmax(0, prev - 1.96 * se),
          upper = pmin(1, prev + 1.96 * se),
-         across(c(prev, lower, upper), ~ round(.x * 100, 1))) %>% 
-  filter(year == 2003)
+         across(c(prev, lower, upper), ~ round(.x * 100, 1)))
 
 prev %>% 
   filter(question %in% vars) %>% 
