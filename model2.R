@@ -10,9 +10,13 @@ library(MCMCvis)
 
 setwd("C:/Users/sarah/OneDrive - McGill University/Bayesian With Lowe/Data")
 
+set.seed(20011123)
+
 mozambique <- readRDS("mozambique.rds") %>% 
   filter(year == 2015 & heardHIVAIDS == "yes") %>% 
-  drop_na(family_care, teacher, vendor, family_secret) ##Case complete for now
+  drop_na(family_care, teacher, vendor, family_secret) %>%  ##Case complete for now
+  slice_sample(n = 3000)
+
 
 # Prep data for model -----------------------------------------------------
 
@@ -58,7 +62,7 @@ nimble_model <- nimbleCode({
   R[1:D, 1:D] <- t(U[1:D, 1:D]) %*% U[1:D, 1:D]
   
   for (d in 1:D) {
-    phi_q[d] <- alpha[d] - mu
+    prev_q[d] <- mean(iprobit(eta[1:N, d]))
   }
 })
 
@@ -113,7 +117,7 @@ model <- nimbleModel(nimble_model, constants = nimble_constants,
                      data = nimble_data, inits = inits_fun())
 
 conf <- configureMCMC(model, nodes = c("sigma_phi", "U", "mu", "alpha", "beta"),
-                      monitors = c("mu", "alpha", "beta", "phi_q", "sigma_phi", "R"))
+                      monitors = c("mu", "alpha", "beta", "prev_q", "sigma_phi", "R"))
 conf$addSampler(target = "z", type = sampler_mvprobit_z,
                 control = list(N = N, D = D))
 
@@ -121,7 +125,7 @@ mcmc  <- buildMCMC(conf)
 Cmod  <- compileNimble(model)
 Cmcmc <- compileNimble(mcmc, project = model)
 
-samples <- runMCMC(Cmcmc, niter = 3000, nburnin = 1000, nchains = 4,
+samples <- runMCMC(Cmcmc, niter = 3000, nburnin = 1000, nchains = 3,
                    inits = inits_fun, samplesAsCodaMCMC = TRUE)
 summary(samples)
 
@@ -135,74 +139,3 @@ MCMCtrace(samples, params = "mu")
 
 MCMCsummary(samples, params = "R")
 
-# Output and visualizations -----------------------------------------------
-
-### Plot function ###
-plot_posterior <- function(m, x_lab, title, scale = 1, sort = FALSE, colour_by_item = FALSE,
-                           ref = NULL) {
-  meds <- apply(m, 2, median)
-  lev  <- if (sort) colnames(m)[order(meds)] else colnames(m)
-  q    <- factor(colnames(m), levels = lev)
-  item <- sub(" \\|.*", "", colnames(m))                        # text before "|"
-  df   <- data.frame(quantity = rep(q, each = nrow(m)), item = rep(item, each = nrow(m)),
-                     value = scale * as.vector(m))
-  med  <- data.frame(quantity = q, value = scale * meds)
-  
-  dens <- if (colour_by_item) {
-    list(geom_density(aes(y = after_stat(scaled), fill = item, colour = item),
-                      alpha = 0.35, show.legend = FALSE),
-         scale_fill_manual(values = item_colours), scale_colour_manual(values = item_colours))
-  } else {
-    geom_density(aes(y = after_stat(scaled)), fill = "#0072B2", colour = "#0072B2", alpha = 0.35)
-  }
-  
-  ref_layers <- if (!is.null(ref)) {
-    rdens <- data.frame(quantity = rep(q, each = nrow(ref)), item = rep(item, each = nrow(ref)),
-                        value = scale * as.vector(ref[, item]))
-    geom_density(data = rdens, aes(x = value, y = after_stat(scaled), colour = item, fill = item),
-                 alpha = 0.1, linetype = "dotted", linewidth = 0.7, trim = TRUE, show.legend = FALSE)
-  }
-  
-  ggplot(df, aes(x = value)) +
-    dens +
-    ref_layers +
-    geom_vline(data = med, aes(xintercept = value), linetype = "dashed") +
-    facet_grid(quantity ~ ., scales = "free_y", switch = "y") +
-    labs(title = title, subtitle = "Posterior distributions; dashed line = posterior median",
-         x = x_lab, y = NULL) +
-    theme_minimal(base_size = 12) +
-    theme(strip.text.y.left = element_text(angle = 0, hjust = 1),
-          strip.placement    = "outside",
-          axis.text.y        = element_blank(),
-          panel.grid.major.y = element_blank(),
-          panel.grid.minor.y = element_blank())
-}
-
-data_order    <- c("Vendor", "Teacher", "Family care", "Family secret")    # column 1, 2, 3 of Y (the order the model saw)
-pairs <- which(lower.tri(diag(D)), arr.ind = TRUE)
-r_cols <- sprintf("R[%d, %d]", pairs[, 1], pairs[, 2])
-estimated_corr   <- draws[, r_cols, drop = FALSE]
-colnames(estimated_corr) <- paste(data_order[pairs[, 1]], "&", data_order[pairs[, 2]])
-
-#Observed correlations
-tetra_corr <- psych::tetrachoric(mozambique %>% 
-                                   drop_na(family_care, teacher, vendor, family_secret) %>% 
-                                   select(all_of(c("vendor", "teacher",
-                                                                "family_care", "family_secret"))))$rho
-observed_corrs <- data.frame(
-  parameter = colnames(estimated_corr),
-  value     = tetra_corr[pairs],
-  quantity = factor(colnames(estimated_corr), levels = colnames(estimated_corr))
-)
-
-observed_corrs$y <- mapply(function(draws, x) {
-  d <- density(draws)                                  # same default bandwidth as geom_density
-  approx(d$x, d$y / max(d$y), xout = x, yleft = 0, yright = 0)$y
-}, as.data.frame(estimated_corr), observed_corrs$value)
-
-### Plot
-
-plot_posterior(estimated_corr, x_lab = "Latent correlation",
-               title = "Correlation between stigma items") +
-  geom_point(data = observed_corrs, aes(x = value, y = y),
-             inherit.aes = FALSE, shape = 4, size = 3, stroke = 1.2, colour = "red")
