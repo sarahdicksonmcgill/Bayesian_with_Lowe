@@ -16,20 +16,21 @@ set.seed(20011123)
 mozambique <- readRDS("mozambique.rds") %>% 
   filter(year == 2015 & heardHIVAIDS == "yes") %>% 
   drop_na(family_care, teacher, vendor, family_secret) %>%  ##Case complete for now
-  slice_sample(n = 3000)
+  slice_sample(n = 1000)
 
 
 # Prep data for model -----------------------------------------------------
 
 X <- model.matrix(~ ageCat5Y + residenceType + sex + wealth + education, mozambique)[,-1]  #Cleave off intercept
 Y <- model.matrix(~ vendor + teacher + family_care + family_secret, mozambique)[,-1]
+weights <- mozambique$surveyWgt_ind
 
 N <- nrow(mozambique)
 D <- ncol(Y)
 P <- ncol(X)
 
 nimble_constants <- list(N = N, D = D, P = P)
-nimble_data      <- list(y = Y, X = X)
+nimble_data      <- list(y = Y, X = X, weights = weights)
 
 
 # Write NIMBLE model ------------------------------------------------------
@@ -64,6 +65,7 @@ nimble_model <- nimbleCode({
   
   for (d in 1:D) {
     prev_q[d] <- mean(iprobit(eta[1:N, d]))
+    prev_q_w[d] <- mean(iprobit(eta[1:N, d])*weights[1:N])
   }
 })
 
@@ -118,7 +120,7 @@ model <- nimbleModel(nimble_model, constants = nimble_constants,
                      data = nimble_data, inits = inits_fun())
 
 conf <- configureMCMC(model, nodes = c("sigma_phi", "U", "mu", "alpha", "beta"),
-                      monitors = c("mu", "alpha", "beta", "prev_q", "sigma_phi", "R"))
+                      monitors = c("mu", "alpha", "beta", "prev_q", "sigma_phi", "R", "prev_q_w"))
 conf$addSampler(target = "z", type = sampler_mvprobit_z,
                 control = list(N = N, D = D))
 
@@ -135,13 +137,16 @@ draws <- as.matrix(samples)   # stack all chains: draws x parameters
 write_rds(draws, "full_model_posterior_draws.rds")
 
 # Model diagnostics -------------------------------------------------------
-n_chains <- 2                                         # chains you ran
-n_iter   <- nrow(draws) / n_chains                    # draws per chain
-
-samples <- as.mcmc.list(lapply(seq_len(n_chains), function(k)
-  mcmc(draws[((k - 1) * n_iter + 1):(k * n_iter), , drop = FALSE])))
+# n_chains <- 3                                         # chains you ran
+# n_iter   <- nrow(draws) / n_chains                    # draws per chain
+# 
+# samples <- as.mcmc.list(lapply(seq_len(n_chains), function(k)
+#   mcmc(draws[((k - 1) * n_iter + 1):(k * n_iter), , drop = FALSE])))
 
 MCMCtrace(samples, params = "mu")
 
 MCMCsummary(samples, params = "R")
+
+
+
 
