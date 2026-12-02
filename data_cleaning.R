@@ -97,6 +97,4 @@ corr_matrix <- cor(mozambique %>% select(all_of(vars)),
 
 tetra_corr <- psych::tetrachoric(mozambique %>% select(all_of(vars)))$rho
 
-ggcorrplot(tetra_corr, lab = TRUE)
-
-ggcorrplot(corr_matrix)
+ggcorrplot(tetra_corr, lab = T)
