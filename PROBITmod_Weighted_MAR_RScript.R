@@ -21,8 +21,6 @@ mozambique <- readRDS("mozambique.rds") %>%
   filter(year == 2015 & heardHIVAIDS == "yes") %>% 
   filter(!if_all(c(vendor, teacher, family_care, family_secret), is.na)) 
 
-
-
 # Prep data for model -----------------------------------------------------
 
 X <- model.matrix(~ ageCat5Y + residenceType + sex + wealth + education, mozambique)[,-1]  #Cleave off intercept
@@ -52,7 +50,7 @@ nimble_data      <- list(y = Y, X = X, weights = weights)
 # (a missing y[i, d] simply leaves z[i, d] unconstrained)
 # Note: the likelihood is unweighted; weights enter only the derived prev_q_w.  
 
-nimble_model <- nimbleCode({
+nimble_model_single_beta <- nimbleCode({
   
   # Priors
   mu ~ dnorm(0, sd = 1)                 # intercept (probit scale), reference group
@@ -86,13 +84,51 @@ nimble_model <- nimbleCode({
   }
 })
 
+nimble_model_variable_beta <- nimbleCode({
+  
+  # Priors
+  mu ~ dnorm(0, sd = 1)                 # intercept (probit scale), reference group
+  sigma_phi ~ T(dt(0, 1, 1), 0, )        # SD of question effects, half-Cauchy(0, 1)
+  U[1:D, 1:D] ~ dlkj_corr_cholesky(2, D) # LKJ(2); U is the UPPER Cholesky factor of R
+  
+  beta_mean[1:P] <- rep(0, P)
+  beta_cov[1:P, 1:P] <- diag(P)
+  for (d in 1:D) {                                                  # Different covariate effects for each stigma item
+    beta[d, 1:P] ~ dmnorm(beta_mean[1:P], cov = beta_cov[1:P, 1:P]) # Independent zero mean, sd=1 normals, inside a multivariate to run better
+  }
+  
+  alpha_mean[1:D] <- rep(mu, D)
+  alpha_cov[1:D, 1:D] <- sigma_phi^2 * diag(D)
+  alpha[1:D] ~ dmnorm(alpha_mean[1:D], cov = alpha_cov[1:D, 1:D]) #Prior for question specific intercept 
+  
+  # Likelihood: latent z, observed y = 1 if z > 0
+  for (i in 1:N) {
+    for (d in 1:D) {
+      eta[i, d] <- alpha[d] + inprod(X[i, 1:P], beta[d, 1:P]) # one mean vector per person
+    }
+    z[i, 1:D] ~ dmnorm(eta[i, 1:D], cholesky = U[1:D, 1:D], prec_param = 0)
+    for (d in 1:D) {
+      y[i, d] ~ dinterval(z[i, d], 0)
+    }
+  }
+  
+  # Derived quantities 
+  R[1:D, 1:D] <- t(U[1:D, 1:D]) %*% U[1:D, 1:D]
+  
+  for (d in 1:D) {
+    prev_q[d] <- mean(iprobit(eta[1:N, d]))
+    prev_q_w[d] <- sum(iprobit(eta[1:N, d]) * weights[1:N]) / sum(weights[1:N])   # updated to  weighted mean (marginalization)
+  }
+})
+
 
 # Initial values (each worker calls this after setting its own seed) ----------   
 
 inits_fun <- function() list(
   mu        = rnorm(1, 0, 0.2),
   alpha     = qnorm(colMeans(Y, na.rm = TRUE)) + rnorm(D, 0, 0.1),     
-  beta      = rnorm(P, 0, 0.1),
+  #beta      = rnorm(P, 0, 0.1),
+  beta = matrix(rnorm(D * P, 0, 0.1), D, P),
   sigma_phi = 0.5,
   U         = { lam <- runif(1, 0.5, 1); unname(chol(lam * R_tet + (1 - lam) * diag(D))) },   # start near the observed correlations (shrunk by a random amount per chain)
   z         = ifelse(is.na(Y), 0, ifelse(Y == 1, 0.5, -0.5)),          # missing items start at 0
