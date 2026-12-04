@@ -15,7 +15,8 @@ setwd("C:/Users/sarah/OneDrive - McGill University/Bayesian With Lowe/Data")
 set.seed(20011123)
 
 mozambique <- readRDS("mozambique.rds") %>% 
-  filter(year == 2015 & heardHIVAIDS == "yes")
+  filter(year == 2015 & heardHIVAIDS == "yes") %>% 
+  filter(!if_all(c(vendor, teacher, family_care, family_secret), is.na))
 
 # Prep data for model -----------------------------------------------------
 X  <- model.matrix(~ ageCat5Y + residenceType + sex + wealth + education,
@@ -115,6 +116,7 @@ nimble_model_single_beta <- nimbleCode({
 
 run_chain <- function(chain_id, seeds, code, constants, data, inits_fun,
                       niter, nburnin, thin) {
+  library(nimble)
   
   say <- function(...) {
     if (chain_id != 1) return(invisible())
@@ -126,8 +128,9 @@ run_chain <- function(chain_id, seeds, code, constants, data, inits_fun,
   say("building model")
   model <- nimbleModel(code, constants = constants,
                        data = data, inits = inits_fun())
-  conf <- configureMCMC(model, monitors = c("mu", "alpha", "beta",
-                                            "sigma_phi", "R", "prev_q_w"))
+  conf <- configureMCMC(model, useConjugacy = FALSE,
+                        monitors = c("mu", "alpha", "beta", "sigma_phi", "R", "prev_q_w"))
+  
   mcmc <- buildMCMC(conf)
   
   say("compiling")
